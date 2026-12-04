@@ -1,0 +1,20 @@
+{
+	"compilerOptions": {
+		"target": "ES2020",
+		"module": "ES2020",
+		"lib": ["ES2020", "DOM", "DOM.Iterable"],
+		"strict": true,
+		"esModuleInterop": true,
+		"skipLibCheck": true,
+		"forceConsistentCasingInFileNames": true,
+		"resolveJsonModule": true,
+		"noEmit": true,
+		"moduleResolution": "bundler",
+		"types": ["chrome", "bun", "node"],
+		"typeRoots": ["./node_modules/@types"],
+		"allowJs": true,
+		"checkJs": false
+	},
+	"include": ["src/**/*.ts", "src/**/*.js", "scripts/**/*.ts"],
+	"exclude": ["node_modules", "lib"]
+}

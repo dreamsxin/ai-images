@@ -1,0 +1,212 @@
+// @ts-check
+// Handle updates
+chrome.runtime.onInstalled.addListener(async (details) => {
+	if (details.reason === 'install') {
+		// Open the Options page after install
+		chrome.tabs.create({ url: 'src/Options/index.html' });
+	}
+
+	// Set initial popup state based on open_mode
+	await updateActionPopup();
+});
+
+// Handle storage changes to update popup state
+chrome.storage.onChanged.addListener(async (changes, areaName) => {
+	if (areaName === 'local' && changes.open_mode) {
+		await updateActionPopup();
+	}
+});
+
+// Initialize popup state on service worker startup
+updateActionPopup();
+
+async function updateActionPopup() {
+	const { open_mode = 'sidebar' } = await chrome.storage.local.get('open_mode');
+	// Some Chromium-based browsers (e.g. Opera) don't implement the sidePanel
+	// API. Fall back to the popup so the extension stays functional there.
+	if (open_mode === 'sidebar' && chrome.sidePanel) {
+		// Clear popup so onClicked listener fires
+		await chrome.action.setPopup({ popup: '' });
+	} else {
+		// Set popup so it opens naturally
+		await chrome.action.setPopup({ popup: 'src/Popup/index.html' });
+	}
+}
+
+// Handle icon click - open sidebar (only fires when popup is cleared)
+if (chrome.sidePanel) {
+	chrome.action.onClicked.addListener(async (tab) => {
+		await chrome.sidePanel.open({ windowId: tab.windowId });
+	});
+}
+
+// Download images
+/** @typedef {{
+ *   imagesToDownload: string[],
+ *   options: any,
+ *   indices: Map<number, number> // downloadId → original index
+ * }} Task */
+
+/** @type {Map<number, Task>} */
+const tasksByDownloadId = new Map();
+
+// Chromium ignores the `filename` passed to `downloads.download()` by other
+// extensions whenever any extension listens for `onDeterminingFilename`, so only
+// listen while Image Downloader is itself downloading.
+let activeBatchCount = 0;
+
+chrome.runtime.onMessage.addListener(startDownload);
+chrome.downloads.onChanged.addListener(cleanupCompletedDownloadTasks);
+
+// Firefox has no `onDeterminingFilename`, but takes the filename in `downloads.download()`.
+function canSuggestFilename() {
+	return Boolean(chrome.downloads.onDeterminingFilename);
+}
+
+function ensureFilenameListener() {
+	if (canSuggestFilename() && !chrome.downloads.onDeterminingFilename.hasListener(suggestNewFilename)) {
+		chrome.downloads.onDeterminingFilename.addListener(suggestNewFilename);
+	}
+}
+
+function removeFilenameListenerIfIdle() {
+	if (
+		canSuggestFilename() &&
+		activeBatchCount === 0 &&
+		tasksByDownloadId.size === 0 &&
+		chrome.downloads.onDeterminingFilename.hasListener(suggestNewFilename)
+	) {
+		chrome.downloads.onDeterminingFilename.removeListener(suggestNewFilename);
+	}
+}
+
+// NOTE: Don't directly use an `async` function as a listener for `onMessage`:
+// https://stackoverflow.com/a/56483156
+// https://developer.chrome.com/docs/extensions/reference/runtime/#event-onMessage
+function startDownload(
+	/** @type {any} */ message,
+	/** @type {chrome.runtime.MessageSender} */ sender,
+	/** @type {(response?: any) => void} */ resolve
+) {
+	if (!(message && message.type === 'downloadImages')) return;
+
+	downloadImages({
+		imagesToDownload: message.imagesToDownload,
+		options: message.options,
+		indices: new Map(),
+	}).then(resolve);
+
+	return true; // Keeps the message channel open until `resolve` is called
+}
+
+async function downloadImages(/** @type {Task} */ task) {
+	activeBatchCount += 1;
+	ensureFilenameListener();
+
+	try {
+		const promises = task.imagesToDownload.map((image, index) => {
+			return new Promise((/** @type {(response?: any) => void} */ resolve) => {
+				const downloadOptions = canSuggestFilename() ? { url: image } : withFilename(task, index, image);
+				chrome.downloads.download(downloadOptions, (downloadId) => {
+					if (downloadId != null) {
+						task.indices.set(downloadId, index);
+						tasksByDownloadId.set(downloadId, task);
+					} else {
+						if (chrome.runtime.lastError) {
+							console.error(`${image}:`, chrome.runtime.lastError.message);
+						}
+					}
+					resolve();
+				});
+			});
+		});
+
+		await Promise.allSettled(promises);
+	} finally {
+		// Runs even when the batch registered no downloads, so the listener can't leak.
+		activeBatchCount -= 1;
+		removeFilenameListenerIfIdle();
+	}
+}
+
+// https://developer.chrome.com/docs/extensions/reference/downloads/#event-onDeterminingFilename
+/** @type {Parameters<typeof chrome.downloads.onDeterminingFilename.addListener>[0]} */
+function suggestNewFilename(item, suggest) {
+	const task = tasksByDownloadId.get(item.id);
+	if (!task) {
+		// Bare `suggest()` means "use `item.filename`" and is not an override, so it
+		// won't clobber a filename another extension suggested.
+		suggest();
+		removeFilenameListenerIfIdle();
+		return;
+	}
+
+	const index = task.indices.get(item.id);
+	if (index === undefined) {
+		suggest();
+		tasksByDownloadId.delete(item.id);
+		removeFilenameListenerIfIdle();
+		return;
+	}
+
+	suggest({
+		filename: buildFilename(task, index, item.filename, item.mime),
+		conflictAction: 'uniquify',
+	});
+
+	task.indices.delete(item.id);
+	tasksByDownloadId.delete(item.id);
+	removeFilenameListenerIfIdle();
+}
+
+/** @returns {chrome.downloads.DownloadOptions} */
+function withFilename(/** @type {Task} */ task, /** @type {number} */ index, /** @type {string} */ url) {
+	if (!task.options.folder_name && !task.options.new_file_name) return { url };
+
+	// A `data:` URL's path is its payload, not a filename.
+	const isDataUrl = url.startsWith('data:');
+	const urlFilename = isDataUrl ? '' : decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+	const mime = isDataUrl ? url.slice('data:'.length).split(/[;,]/)[0] : undefined;
+	return {
+		url,
+		filename: buildFilename(task, index, urlFilename, mime),
+		conflictAction: 'uniquify',
+	};
+}
+
+function buildFilename(
+	/** @type {Task} */ task,
+	/** @type {number} */ index,
+	/** @type {string} */ originalFilename,
+	/** @type {string | undefined} */ mime = undefined
+) {
+	let newFilename = '';
+	if (task.options.folder_name) {
+		newFilename += `${task.options.folder_name}/`;
+	}
+
+	const regex = /(?:\.([^.]+))?$/;
+	const extension = regex.exec(originalFilename)?.[1] || mime?.split('/')?.[1]?.replace('jpeg', 'jpg');
+
+	if (task.options.new_file_name) {
+		const numberOfDigits = task.imagesToDownload.length.toString().length;
+		const formattedImageNumber = `${index + 1}`.padStart(numberOfDigits, '0');
+
+		newFilename += `${task.options.new_file_name}${formattedImageNumber}${extension ? `.${extension}` : ''}`;
+	} else {
+		newFilename += originalFilename || `image${extension ? `.${extension}` : ''}`;
+	}
+
+	return normalizeSlashes(newFilename);
+}
+
+function cleanupCompletedDownloadTasks(/** @type {chrome.downloads.DownloadDelta} */ delta) {
+	if (delta.state?.current === 'complete' || delta.state?.current === 'interrupted') {
+		tasksByDownloadId.delete(delta.id);
+		removeFilenameListenerIfIdle();
+	}
+}
+
+function normalizeSlashes(/** @type {string} */ filename) {
+	return filename.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
