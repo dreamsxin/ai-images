@@ -1,4 +1,4 @@
-"""Organize top-level images by their content SHA-1."""
+"""Organize top-level images by SHA-1 and remove .crdownload files."""
 
 import argparse
 import hashlib
@@ -22,18 +22,32 @@ def sha1_digest(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="Show planned moves only.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Show planned moves and deletions only."
+    )
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     failed = False
 
     for source in sorted(root.iterdir()):
-        if source.suffix.lower() not in IMAGE_EXTENSIONS:
+        partial_download = source.name.lower().endswith(".crdownload")
+        if not partial_download and source.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
         if source.is_symlink() or not source.is_file():
             continue
 
         try:
+            if partial_download:
+                if args.dry_run:
+                    print(f"Would delete {source.name}")
+                else:
+                    try:
+                        source.unlink()
+                    except FileNotFoundError:
+                        continue  # The browser may have finished and renamed the file.
+                    print(f"Deleted {source.name}")
+                continue
+
             digest = sha1_digest(source)
             directory = root / digest[:4]
             destination = directory / f"{digest}{source.suffix}"
