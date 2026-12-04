@@ -47,8 +47,8 @@ export function Footer(/** @type {Object} */ props) {
 									id="subfolder_name_input"
 									class="flex-1"
 									type="text"
-									placeholder="Save to subfolder"
-									title="Set the name of the subfolder you want to download the images to."
+									placeholder="Override subfolder"
+									title="Override the default download subfolder. Leave blank to use the configured default."
 									value=${folderName}
 									onChange=${(/** @type {Event} */ e) => {
 										const input = /** @type HTMLInputElement */ (e.currentTarget);
@@ -91,6 +91,9 @@ export function Footer(/** @type {Object} */ props) {
 									loading=${downloadIsInProgress.value}
 									onClick=${maybeDownloadImages}
 								/>
+							</div>
+							<div class="mt-1 text-right text-xs">
+								<a href="/src/Options/index.html#download-settings" target="_blank" rel="noopener">Download settings</a>
 							</div>
 						`
 			}

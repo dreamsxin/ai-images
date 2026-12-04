@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it, mock } from 'bun:test';
 import { mockChrome } from '../test-helpers';
 
 let chrome: ReturnType<typeof mockChrome>;
@@ -6,6 +6,17 @@ let chrome: ReturnType<typeof mockChrome>;
 beforeEach(() => {
 	chrome = mockChrome();
 	(globalThis as any).chrome = chrome;
+});
+
+describe('downloadImages', () => {
+	it('uses the configured default folder when the download field is empty', async () => {
+		const { downloadImages } = await import('./actions.js');
+		await chrome.storage.local.set({ default_download_folder: 'images/Pinterest' });
+		chrome.runtime.sendMessage = mock((_message: unknown, respond: () => void) => respond());
+
+		await downloadImages(['https://example.com/a.png']);
+		expect(chrome.runtime.sendMessage.mock.calls[0][0].options.folder_name).toBe('images/Pinterest');
+	});
 });
 
 describe('openImage', () => {

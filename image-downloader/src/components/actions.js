@@ -1,20 +1,24 @@
 // @ts-check
 import { folderName, newFileName } from './data.js';
+import { readDefaultDownloadFolder } from './downloadLocation.js';
 
-export const downloadImages = (/** @type {string[]} */ imagesToDownload) =>
-	new Promise((resolve) => {
+export async function downloadImages(/** @type {string[]} */ imagesToDownload) {
+	const fileName = newFileName.value;
+	const folder = folderName.value.trim() || (await readDefaultDownloadFolder().catch(() => ''));
+	return new Promise((resolve) => {
 		chrome.runtime.sendMessage(
 			{
 				type: 'downloadImages',
 				imagesToDownload,
 				options: {
-					folder_name: folderName.value,
-					new_file_name: newFileName.value,
+					folder_name: folder,
+					new_file_name: fileName,
 				},
 			},
 			resolve
 		);
 	});
+}
 
 export const openImage = async (/** @type {string} */ url) => {
 	// Browsers refuse to open `data:` URLs in a tab, but open a blob from the extension's own origin
